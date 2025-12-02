@@ -1,23 +1,21 @@
-import React, { useState, useEffect } from 'react';
-import { User, Edit2, Save, X, LogOut } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { User, Edit2, Save, X, LogOut, Camera, Trash2 } from 'lucide-react';
 import { supabase } from '../config/supabaseClient';
 
 const ProfileManager = ({ currentUser, onLogout }) => {
   const [profile, setProfile] = useState({
     name: '',
-    email: ''
+    email: '',
+    avatar_url: ''
   });
   const [isEditing, setIsEditing] = useState(false);
-  const [editData, setEditData] = useState({ ... profile });
+  const [editData, setEditData] = useState({... profile});
   const [loading, setLoading] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [avatarPreview, setAvatarPreview] = useState(null);
+  const fileInputRef = useRef(null);
 
-  useEffect(() => {
-    if (currentUser) {
-      loadProfile();
-    }
-  }, [currentUser]);
-
-  const loadProfile = async () => {
+  const loadProfile = useCallback(async () => {
     if (!supabase || !currentUser) return;
 
     try {
@@ -35,7 +33,8 @@ const ProfileManager = ({ currentUser, onLogout }) => {
       } else {
         const defaultProfile = {
           name: currentUser.user_metadata?. full_name || 'User',
-          email: currentUser. email
+          email: currentUser.email,
+          avatar_url: ''
         };
         setProfile(defaultProfile);
         setEditData(defaultProfile);
@@ -43,11 +42,144 @@ const ProfileManager = ({ currentUser, onLogout }) => {
     } catch (error) {
       console.error('Error loading profile:', error);
     }
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (currentUser) {
+      loadProfile();
+    }
+  }, [currentUser, loadProfile]);
+
+  const getAvatarUrl = (avatarPath) => {
+    if (!avatarPath) return null;
+    
+    // Jika sudah full URL, return langsung
+    if (avatarPath.startsWith('http')) return avatarPath;
+    
+    // Jika path relatif, ambil dari Supabase Storage
+    const { data } = supabase.storage. from('avatars').getPublicUrl(avatarPath);
+    return data?. publicUrl || null;
+  };
+
+  const handleAvatarClick = () => {
+    fileInputRef.current?. click();
+  };
+
+  const handleFileSelect = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+
+    // Validasi tipe file
+    const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp'];
+    if (!validTypes.includes(file.type)) {
+      alert('❌ Format file tidak didukung!  Gunakan JPG, PNG, GIF, atau WebP.');
+      return;
+    }
+
+    // Validasi ukuran file (max 2MB)
+    if (file.size > 2 * 1024 * 1024) {
+      alert('❌ Ukuran file terlalu besar! Maksimal 2MB.');
+      return;
+    }
+
+    // Preview image
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setAvatarPreview(reader. result);
+    };
+    reader.readAsDataURL(file);
+
+    // Upload ke Supabase Storage
+    await uploadAvatar(file);
+  };
+
+  const uploadAvatar = async (file) => {
+    setUploadingAvatar(true);
+
+    try {
+      // Generate unique filename
+      const fileExt = file.name.split('.').pop();
+      const fileName = `${currentUser.id}/${Date.now()}.${fileExt}`;
+
+      // Upload file ke storage
+      const { error: uploadError } = await supabase.storage
+        .from('avatars')
+        .upload(fileName, file, {
+          cacheControl: '3600',
+          upsert: false
+        });
+
+      if (uploadError) throw uploadError;
+
+      // Get public URL
+      const { data: urlData } = supabase.storage
+        .from('avatars')
+        .getPublicUrl(fileName);
+
+      const avatarUrl = urlData.publicUrl;
+
+      // Update profile di database
+      const { error: updateError } = await supabase
+        .from('profile')
+        . update({ avatar_url: fileName })
+        .eq('user_id', currentUser.id);
+
+      if (updateError) throw updateError;
+
+      // Update state
+      setProfile({... profile, avatar_url: fileName});
+      setEditData({...editData, avatar_url: fileName});
+      setAvatarPreview(avatarUrl);
+
+      alert('✅ Foto profil berhasil diupload!');
+    } catch (error) {
+      console. error('Error uploading avatar:', error);
+      alert('❌ Gagal upload foto: ' + error.message);
+      setAvatarPreview(null);
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const deleteAvatar = async () => {
+    if (!profile.avatar_url) return;
+    if (! window.confirm('Yakin ingin menghapus foto profil?')) return;
+
+    setUploadingAvatar(true);
+
+    try {
+      // Hapus file dari storage
+      const { error: deleteError } = await supabase.storage
+        . from('avatars')
+        . remove([profile.avatar_url]);
+
+      if (deleteError) throw deleteError;
+
+      // Update database
+      const { error: updateError } = await supabase
+        .from('profile')
+        . update({ avatar_url: null })
+        .eq('user_id', currentUser.id);
+
+      if (updateError) throw updateError;
+
+      // Update state
+      setProfile({...profile, avatar_url: ''});
+      setEditData({... editData, avatar_url: ''});
+      setAvatarPreview(null);
+
+      alert('✅ Foto profil berhasil dihapus!');
+    } catch (error) {
+      console.error('Error deleting avatar:', error);
+      alert('❌ Gagal menghapus foto: ' + error.message);
+    } finally {
+      setUploadingAvatar(false);
+    }
   };
 
   const saveProfile = async () => {
     if (!editData.name.trim()) {
-      alert('Nama tidak boleh kosong! ');
+      alert('Nama tidak boleh kosong!');
       return;
     }
 
@@ -56,7 +188,7 @@ const ProfileManager = ({ currentUser, onLogout }) => {
     try {
       const { error } = await supabase
         .from('profile')
-        . update({ name: editData.name })
+        .update({ name: editData.name })
         .eq('user_id', currentUser.id);
 
       if (error) throw error;
@@ -65,8 +197,8 @@ const ProfileManager = ({ currentUser, onLogout }) => {
       setIsEditing(false);
       alert('✅ Profile berhasil disimpan!');
     } catch (error) {
-      console. error('Error saving profile:', error);
-      alert('❌ Gagal menyimpan profile: ' + error.message);
+      console.error('Error saving profile:', error);
+      alert('❌ Gagal menyimpan profile: ' + error. message);
     } finally {
       setLoading(false);
     }
@@ -84,8 +216,30 @@ const ProfileManager = ({ currentUser, onLogout }) => {
   };
 
   const cancelEdit = () => {
-    setEditData({ ...profile });
+    setEditData({... profile});
     setIsEditing(false);
+  };
+
+  // Render avatar atau default icon
+  const renderAvatar = () => {
+    const avatarUrl = avatarPreview || getAvatarUrl(profile.avatar_url);
+
+    if (avatarUrl) {
+      return (
+        <img 
+          src={avatarUrl} 
+          alt="Profile" 
+          className="w-full h-full object-cover"
+          onError={(e) => {
+            e.target.onerror = null;
+            e.target.src = '';
+            e.target.style. display = 'none';
+          }}
+        />
+      );
+    }
+
+    return <User className="text-blue-600" size={48} />;
   };
 
   return (
@@ -95,15 +249,59 @@ const ProfileManager = ({ currentUser, onLogout }) => {
       <div className="bg-gradient-to-r from-blue-600 to-purple-600 rounded-xl shadow-md p-8 text-white">
         <div className="flex items-center justify-between flex-wrap gap-4">
           <div className="flex items-center space-x-6">
-            <div className="w-24 h-24 bg-white rounded-full flex items-center justify-center flex-shrink-0 shadow-lg">
-              <User className="text-blue-600" size={48} />
+            {/* Avatar dengan fitur upload */}
+            <div className="relative">
+              <div className="w-24 h-24 bg-white rounded-full flex items-center justify-center flex-shrink-0 shadow-lg overflow-hidden">
+                {uploadingAvatar ? (
+                  <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
+                ) : (
+                  renderAvatar()
+                )}
+              </div>
+              
+              {/* Button upload/delete avatar */}
+              {! isEditing && (
+                <div className="absolute -bottom-1 -right-1 flex space-x-1">
+                  <button
+                    onClick={handleAvatarClick}
+                    disabled={uploadingAvatar}
+                    className="bg-blue-600 text-white p-2 rounded-full hover:bg-blue-700 transition shadow-lg disabled:bg-gray-400"
+                    title="Upload foto"
+                  >
+                    <Camera size={14} />
+                  </button>
+                  {profile.avatar_url && (
+                    <button
+                      onClick={deleteAvatar}
+                      disabled={uploadingAvatar}
+                      className="bg-red-500 text-white p-2 rounded-full hover:bg-red-600 transition shadow-lg disabled:bg-gray-400"
+                      title="Hapus foto"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Hidden file input */}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/jpg,image/png,image/gif,image/webp"
+                onChange={handleFileSelect}
+                className="hidden"
+              />
             </div>
+
             <div>
-              <h2 className="text-2xl font-bold mb-1">{profile.name || 'User'}</h2>
-              <p className="text-blue-100">📧 {profile.email || currentUser?. email}</p>
+              <h2 className="text-2xl font-bold mb-1">{profile. name || 'User'}</h2>
+              <p className="text-blue-100">📧 {profile.email || currentUser?.email}</p>
+              {uploadingAvatar && (
+                <p className="text-xs text-blue-200 mt-1">📤 Uploading...</p>
+              )}
             </div>
           </div>
-          {! isEditing && (
+          {!isEditing && (
             <div className="flex space-x-2">
               <button
                 onClick={() => setIsEditing(true)}
@@ -136,7 +334,7 @@ const ProfileManager = ({ currentUser, onLogout }) => {
               <input
                 type="text"
                 value={editData.name}
-                onChange={(e) => setEditData({ ...editData, name: e.target.value })}
+                onChange={(e) => setEditData({...editData, name: e.target.value})}
                 className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                 placeholder="Masukkan nama lengkap"
               />
@@ -188,6 +386,12 @@ const ProfileManager = ({ currentUser, onLogout }) => {
                 <span className="text-gray-600 font-medium">User ID</span>
                 <span className="font-mono text-xs text-gray-600">{currentUser?.id. substring(0, 8)}...</span>
               </div>
+              <div className="flex justify-between py-3 border-b">
+                <span className="text-gray-600 font-medium">Foto Profil</span>
+                <span className="font-semibold text-gray-800">
+                  {profile.avatar_url ? '✅ Ada' : '❌ Belum ada'}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -200,7 +404,7 @@ const ProfileManager = ({ currentUser, onLogout }) => {
               </div>
               <div className="flex justify-between py-3 border-b">
                 <span className="text-gray-600 font-medium">Versi</span>
-                <span className="font-semibold text-gray-800">2.1.0</span>
+                <span className="font-semibold text-gray-800">2.2.0</span>
               </div>
               <div className="flex justify-between py-3 border-b">
                 <span className="text-gray-600 font-medium">Teknologi</span>
@@ -214,6 +418,17 @@ const ProfileManager = ({ currentUser, onLogout }) => {
           </div>
         </div>
       )}
+
+      {/* Info helper */}
+      <div className="bg-blue-50 border-l-4 border-blue-500 p-4 rounded-lg">
+        <h4 className="font-bold text-blue-800 mb-2">💡 Tips Upload Foto Profil:</h4>
+        <ul className="text-sm text-blue-700 space-y-1">
+          <li>✅ Format yang didukung: JPG, PNG, GIF, WebP</li>
+          <li>✅ Ukuran maksimal: 2MB</li>
+          <li>✅ Klik icon kamera pada foto profil untuk upload</li>
+          <li>✅ Klik icon tempat sampah untuk menghapus foto</li>
+        </ul>
+      </div>
     </div>
   );
 };
